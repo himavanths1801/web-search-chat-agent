@@ -206,7 +206,7 @@ class Agent:
 
         for round_no in range(1, self.max_rounds + 1):
             tools_enabled = round_no < self.max_rounds
-            step_text, calls, raw = "", [], None
+            step_text, calls, raw, step_fallback = "", [], None, False
 
             async for ev in self.llm.stream(system, turns, tools_enabled):
                 if isinstance(ev, TextDelta):
@@ -220,12 +220,13 @@ class Agent:
                 elif isinstance(ev, StepEnd):
                     raw = ev.raw
                     model = ev.model or model
+                    step_fallback = ev.fallback
                     used_fallback = used_fallback or ev.fallback
 
             if not tools_enabled or not calls:
                 break  # final answer (calls on a tools-off round are ignored)
 
-            turns.append(Turn(role="model", text=step_text, calls=calls, raw=raw))
+            turns.append(Turn(role="model", text=step_text, calls=calls, raw=raw, fallback=step_fallback))
             for c in calls:
                 if c.name == TOOL_NAME:
                     yield Searching(str((c.args or {}).get("query", "")))

@@ -5,6 +5,7 @@ tests can drive it with a scripted fake and no network.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Protocol
@@ -35,6 +36,7 @@ class Turn:
     calls: list[FunctionCall] = field(default_factory=list)
     results: list[ToolResult] = field(default_factory=list)
     raw: Any = None  # provider-specific original of a model turn, replayed as-is
+    fallback: bool = False  # model turn produced by the fallback model (set by the agent)
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,17 @@ class LLM(Protocol):
 
 
 THINKING_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
+
+
+def _calls_as_text(turn: Turn) -> str:
+    lines = [turn.text] if turn.text else []
+    for c in turn.calls:
+        lines.append(f"[Called {c.name} with arguments: {json.dumps(c.args or {}, ensure_ascii=False)}]")
+    return "\n".join(lines)
+
+
+def _results_as_text(turn: Turn) -> str:
+    return "\n\n".join(f"[Result of {r.name}]\n{r.text}" for r in turn.results)
 
 
 def thinking_config_for(model: str, level: str = "low"):
@@ -137,32 +150,47 @@ class GeminiLLM:
 
     @staticmethod
     def build_contents(turns: list[Turn]):
+        """Turns -> Gemini contents.
+
+        A model turn with function calls but no `raw` was made by another model
+        (the fallback), so it has no Gemini thought signature, and Gemini 3+
+        rejects such function calls with a 400. Those calls, and the tool results
+        that answer them, are sent as plain text instead of structured parts.
+        (Google documents a dummy signature, "skip_thought_signature_validator",
+        as a last resort, but the SDK sends bytes as base64, which is not the
+        documented literal, and Google says it hurts quality; plain text avoids
+        both problems.)
+        """
         from google.genai import types
 
         out = []
+        foreign_calls = False  # the previous model turn was foreign: text-ify its results
         for t in turns:
             if t.role == "user":
                 out.append(types.Content(role="user", parts=[types.Part(text=t.text)]))
+                foreign_calls = False
             elif t.role == "model":
+                foreign_calls = bool(t.calls) and t.raw is None
                 if t.raw is not None:
                     out.append(t.raw)
-                    continue
-                parts = [types.Part(text=t.text)] if t.text else []
-                parts += [
-                    types.Part(function_call=types.FunctionCall(name=c.name, args=c.args, id=c.id))
-                    for c in t.calls
-                ]
-                out.append(types.Content(role="model", parts=parts))
+                elif foreign_calls:
+                    out.append(types.Content(role="model", parts=[types.Part(text=_calls_as_text(t))]))
+                else:
+                    out.append(types.Content(role="model", parts=[types.Part(text=t.text)]))
             elif t.role == "tool":
-                parts = [
-                    types.Part(
-                        function_response=types.FunctionResponse(
-                            name=r.name, id=r.id, response={"result": r.text}
+                if foreign_calls:
+                    out.append(types.Content(role="user", parts=[types.Part(text=_results_as_text(t))]))
+                else:
+                    parts = [
+                        types.Part(
+                            function_response=types.FunctionResponse(
+                                name=r.name, id=r.id, response={"result": r.text}
+                            )
                         )
-                    )
-                    for r in t.results
-                ]
-                out.append(types.Content(role="user", parts=parts))
+                        for r in t.results
+                    ]
+                    out.append(types.Content(role="user", parts=parts))
+                foreign_calls = False
             else:
                 raise ValueError(f"unknown turn role {t.role!r}")
         return out

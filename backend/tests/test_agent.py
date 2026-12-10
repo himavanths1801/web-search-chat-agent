@@ -406,15 +406,66 @@ def test_gemini_tools_off_uses_mode_none():
     assert len(cfg.tools[0].function_declarations) == 1
 
 
-def test_gemini_contents_mapping():
+def test_gemini_contents_keep_gemini_made_function_calls_structured():
+    from google.genai import types
+
+    raw = types.Content(
+        role="model",
+        parts=[types.Part(function_call=types.FunctionCall(name="web_search", args={"query": "q"}),
+                          thought_signature=b"sig")],
+    )
     turns = [
         Turn("user", "hi"),
-        Turn("model", "", calls=[FunctionCall("web_search", {"query": "q"}, "c1")]),
+        Turn("model", "", calls=[FunctionCall("web_search", {"query": "q"}, "c1")], raw=raw),
         Turn("tool", results=[ToolResult("web_search", "result text", "c1")]),
     ]
     contents = GeminiLLM.build_contents(turns)
     assert [c.role for c in contents] == ["user", "model", "user"]
-    assert contents[1].parts[0].function_call.name == "web_search"
-    assert contents[1].parts[0].function_call.args == {"query": "q"}
+    assert contents[1] is raw and contents[1].parts[0].thought_signature == b"sig"
     fr = contents[2].parts[0].function_response
     assert fr.name == "web_search" and fr.response == {"result": "result text"}
+
+
+def test_gemini_contents_turn_foreign_function_calls_into_plain_text():
+    """Calls made by another model have no thought signature; Gemini 3+ would
+    answer 400. They (and their results) must not be sent as structured parts."""
+    turns = [
+        Turn("user", "[2026-12-10 21:00 IST] latest python?"),
+        Turn("model", "Let me check.", calls=[FunctionCall("web_search", {"query": "latest python"}, None),
+                                               FunctionCall("web_search", {"query": "python release"}, None)],
+             raw=None, fallback=True),
+        Turn("tool", results=[ToolResult("web_search", "Search results for latest python: 3.14", None),
+                              ToolResult("web_search", "Search results for python release: 3.14", None)]),
+    ]
+    contents = GeminiLLM.build_contents(turns)
+    assert [c.role for c in contents] == ["user", "model", "user"]
+    for c in contents:
+        for part in c.parts:
+            assert part.function_call is None and part.function_response is None
+            assert part.thought_signature is None
+    model_text = contents[1].parts[0].text
+    assert "Let me check." in model_text
+    assert '[Called web_search with arguments: {"query": "latest python"}]' in model_text
+    assert '{"query": "python release"}' in model_text
+    result_text = contents[2].parts[0].text
+    assert "[Result of web_search]" in result_text and "3.14" in result_text
+
+
+def test_gemini_contents_mix_of_gemini_and_foreign_steps():
+    from google.genai import types
+
+    raw = types.Content(role="model", parts=[types.Part(
+        function_call=types.FunctionCall(name="web_search", args={"query": "a"}), thought_signature=b"s")])
+    turns = [
+        Turn("user", "q"),
+        Turn("model", "", calls=[FunctionCall("web_search", {"query": "a"}, "1")], raw=raw),
+        Turn("tool", results=[ToolResult("web_search", "ra", "1")]),
+        Turn("model", "", calls=[FunctionCall("web_search", {"query": "b"}, None)], raw=None, fallback=True),
+        Turn("tool", results=[ToolResult("web_search", "rb", None)]),
+    ]
+    contents = GeminiLLM.build_contents(turns)
+    assert contents[2].parts[0].function_response is not None  # Gemini's own step stays structured
+    assert contents[3].parts[0].function_call is None and "[Called web_search" in contents[3].parts[0].text
+    assert contents[4].parts[0].function_response is None and "rb" in contents[4].parts[0].text
+
+

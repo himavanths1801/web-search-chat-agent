@@ -58,7 +58,8 @@ def test_falls_back_on_429_and_5xx(code):
     llm = FallbackLLM(primary, fallback)
     events = collect(stream(llm))
     assert events[0] == TextDelta("from groq")
-    assert fallback.calls == 1 and llm.last_used == "fallback"
+    assert fallback.calls == 1
+    assert [e for e in events if isinstance(e, StepEnd)][-1].fallback is True
 
 
 def test_falls_back_on_timeout_exceptions():
@@ -74,7 +75,7 @@ def test_falls_back_when_primary_is_too_slow():
     llm = FallbackLLM(primary, fallback, event_timeout=0.05)
     events = collect(stream(llm))
     assert events[0] == TextDelta("fast")
-    assert llm.last_used == "fallback"
+    assert [e for e in events if isinstance(e, StepEnd)][-1].fallback is True
 
 
 @pytest.mark.parametrize("code", [400, 401, 403, 404])
@@ -112,8 +113,9 @@ def test_no_fallback_once_text_was_streamed():
 def test_primary_success_never_touches_fallback():
     fallback = FakeLLM([TextDelta("no")])
     llm = FallbackLLM(FakeLLM([TextDelta("gemini")]), fallback)
-    assert collect(stream(llm))[0] == TextDelta("gemini")
-    assert fallback.calls == 0 and llm.last_used == "primary"
+    events = collect(stream(llm))
+    assert events[0] == TextDelta("gemini")
+    assert fallback.calls == 0 and [e for e in events if isinstance(e, StepEnd)][-1].fallback is False
 
 
 def test_both_failing_raises_fallback_error_chained_to_primary():
@@ -286,7 +288,7 @@ class Provider:
         return [SearchResult("T", "https://example.com/x", "s")]
 
 
-def test_agent_uses_fallback_per_step_and_stores_answer(tmp_path):
+def test_agent_fallback_is_sticky_within_a_request_and_stores_answer(tmp_path):
     # Gemini is rate limited on every step; Groq does a search, then answers.
     primary = FakeLLM(error=gerrors.APIError(429, {"error": {"message": "quota"}}))
 
@@ -306,5 +308,5 @@ def test_agent_uses_fallback_per_step_and_stores_answer(tmp_path):
     agent = Agent(FallbackLLM(primary, GroqScript()), WebSearch(Provider()), memory)
     events = collect(agent.chat("what is new?"))
     assert isinstance(events[-1], Done) and events[-1].answer == "Answer via Groq."
-    assert primary.calls == 2  # Gemini is tried first on every step, not disabled for good
+    assert primary.calls == 1  # sticky: after the first fallback, later steps skip Gemini
     assert [m.role for m in memory.all()] == ["user", "assistant"]

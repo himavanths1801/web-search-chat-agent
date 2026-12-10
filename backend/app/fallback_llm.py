@@ -34,15 +34,39 @@ def is_fallback_error(exc: BaseException) -> bool:
 
 
 class FallbackLLM:
+    """Gemini first, Groq on 429 / 5xx / timeout, sticky within one request.
+
+    Once any step of a request has been answered by the fallback, every later
+    step of that same request goes straight to the fallback. Gemini cannot
+    continue a conversation that contains another model's function calls (they
+    have no thought signature), so it is not asked to.
+
+    The sticky state is not stored on this object. Each model turn the agent
+    builds records whether the fallback produced it (`Turn.fallback`), so the
+    decision is read from the request's own turns. Concurrent requests share
+    nothing, and the next user message starts with fresh turns and tries
+    Gemini first again.
+    """
+
     def __init__(self, primary: LLM, fallback: LLM, event_timeout: float = EVENT_TIMEOUT):
         self.primary = primary
         self.fallback = fallback
         self.event_timeout = event_timeout
-        self.last_used = "primary"  # which model served the latest step
+
+    async def _from_fallback(self, system, turns, tools_enabled) -> AsyncIterator[LLMEvent]:
+        async for ev in self.fallback.stream(system, turns, tools_enabled):
+            if isinstance(ev, StepEnd):
+                ev = dataclasses.replace(ev, fallback=True)
+            yield ev
 
     async def stream(
         self, system: str, turns: list[Turn], tools_enabled: bool
     ) -> AsyncIterator[LLMEvent]:
+        if any(t.fallback for t in turns):  # sticky: this request already fell back
+            async for ev in self._from_fallback(system, turns, tools_enabled):
+                yield ev
+            return
+
         yielded = False
         agen = self.primary.stream(system, turns, tools_enabled).__aiter__()
         try:
@@ -50,7 +74,6 @@ class FallbackLLM:
                 try:
                     ev = await asyncio.wait_for(agen.__anext__(), self.event_timeout)
                 except StopAsyncIteration:
-                    self.last_used = "primary"
                     return
                 yielded = True
                 yield ev
@@ -63,11 +86,8 @@ class FallbackLLM:
                 await agen.aclose()
 
         log.warning("Primary LLM failed (%s: %s); using fallback", type(primary_exc).__name__, primary_exc)
-        self.last_used = "fallback"
         try:
-            async for ev in self.fallback.stream(system, turns, tools_enabled):
-                if isinstance(ev, StepEnd):
-                    ev = dataclasses.replace(ev, fallback=True)
+            async for ev in self._from_fallback(system, turns, tools_enabled):
                 yield ev
         except Exception as exc:
             raise exc from primary_exc
