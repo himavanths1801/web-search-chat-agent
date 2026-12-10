@@ -20,3 +20,6 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 # unreachable when this was written). Check console.groq.com/docs/models for a
 # tool-calling model and set GROQ_MODEL if this ID is retired.
 GROQ_MODEL = os.getenv("GROQ_MODEL") or "llama-3.3-70b-versatile"
+
+# SQLite file holding the chat memory (gitignored). Defaults to backend/memory.db.
+MEMORY_DB_PATH = os.getenv("MEMORY_DB_PATH") or str(Path(__file__).resolve().parents[1] / "memory.db")

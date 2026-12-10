@@ -12,13 +12,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import logging
 from typing import AsyncIterator
 
 import httpx
 from google.genai.errors import APIError
 
-from .llm import LLM, GeminiLLM, LLMEvent, Turn
+from .llm import LLM, GeminiLLM, LLMEvent, StepEnd, Turn
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +66,8 @@ class FallbackLLM:
         self.last_used = "fallback"
         try:
             async for ev in self.fallback.stream(system, turns, tools_enabled):
+                if isinstance(ev, StepEnd):
+                    ev = dataclasses.replace(ev, fallback=True)
                 yield ev
         except Exception as exc:
             raise exc from primary_exc

@@ -50,6 +50,8 @@ class Token:
 class Done:
     answer: str
     sources: list[SearchResult] = field(default_factory=list)  # all sources of the turn
+    model: str | None = None  # model that produced the final step
+    fallback: bool = False  # True if any step of this turn used the fallback model
 
 
 AgentEvent = Searching | Sources | Token | Done
@@ -199,6 +201,8 @@ class Agent:
         answer_parts: list[str] = []
         all_sources: list[SearchResult] = []
         seen_urls: set[str] = set()
+        model: str | None = None
+        used_fallback = False
 
         for round_no in range(1, self.max_rounds + 1):
             tools_enabled = round_no < self.max_rounds
@@ -215,6 +219,8 @@ class Agent:
                     calls = list(ev.calls)
                 elif isinstance(ev, StepEnd):
                     raw = ev.raw
+                    model = ev.model or model
+                    used_fallback = used_fallback or ev.fallback
 
             if not tools_enabled or not calls:
                 break  # final answer (calls on a tools-off round are ignored)
@@ -248,7 +254,7 @@ class Agent:
         # Only the user message and the final answer are stored; tool calls
         # and tool results are not.
         self.memory.add("assistant", answer, self._now())
-        yield Done(answer=answer, sources=all_sources)
+        yield Done(answer=answer, sources=all_sources, model=model, fallback=used_fallback)
 
     async def _run_call(self, call: FunctionCall) -> tuple[ToolResult, list[SearchResult]]:
         if call.name != TOOL_NAME:

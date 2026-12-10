@@ -50,6 +50,8 @@ class ToolCalls:
 @dataclass(frozen=True)
 class StepEnd:
     raw: Any = None
+    model: str | None = None  # which model produced this step, e.g. "gemini-4-hydrogen"
+    fallback: bool = False  # True when this step came from the fallback model
 
 
 LLMEvent = TextDelta | ToolCalls | StepEnd
@@ -193,4 +195,7 @@ class GeminiLLM:
                     yield TextDelta(part.text)
         if calls:
             yield ToolCalls(calls)
-        yield StepEnd(raw=types.Content(role="model", parts=parts) if parts else None)
+        yield StepEnd(
+            raw=types.Content(role="model", parts=parts) if parts else None,
+            model=self.model,
+        )

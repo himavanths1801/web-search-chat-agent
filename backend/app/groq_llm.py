@@ -151,7 +151,7 @@ class GroqLLM:
             calls.append(FunctionCall(slot["name"], args, slot["id"]))
         if calls:
             yield ToolCalls(calls)
-        yield StepEnd(raw=None)
+        yield StepEnd(raw=None, model=f"groq:{self.model}")
 
 
 def _error_message(body: str) -> str:
