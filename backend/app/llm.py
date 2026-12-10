@@ -5,6 +5,7 @@ tests can drive it with a scripted fake and no network.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Protocol
 
@@ -62,9 +63,25 @@ class LLM(Protocol):
         ...
 
 
+def thinking_config_for(model: str):
+    """Lowest-latency thinking setting the model accepts.
+
+    Gemini 2.x uses an integer budget (0 = thinking off). Gemini 3.x replaced
+    it with `thinking_level`; 3.8 Flash does not accept "minimal", so the
+    fastest valid level there is "low".
+    """
+    from google.genai import types
+
+    m = re.search(r"gemini-(\d+)", model)
+    if m and int(m.group(1)) >= 3:
+        return types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW)
+    return types.ThinkingConfig(thinking_budget=0)
+
+
 class GeminiLLM:
     """google-genai implementation. Automatic function calling is disabled;
-    the agent loop runs tools itself. Thinking budget is 0 for speed."""
+    the agent loop runs tools itself. Thinking is kept to the model's lowest
+    valid setting for speed (see thinking_config_for)."""
 
     def __init__(self, api_key: str, model: str):
         from google import genai
@@ -85,7 +102,7 @@ class GeminiLLM:
         )
 
     @staticmethod
-    def build_config(system: str, tools_enabled: bool):
+    def build_config(system: str, tools_enabled: bool, model: str = "gemini-3.8-flash"):
         from google.genai import types
 
         # The single declaration is always present, so earlier function calls
@@ -99,7 +116,7 @@ class GeminiLLM:
                 function_calling_config=types.FunctionCallingConfig(mode=mode)
             ),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-            thinking_config=types.ThinkingConfig(thinking_budget=0),
+            thinking_config=thinking_config_for(model),
         )
 
     @staticmethod
@@ -146,7 +163,7 @@ class GeminiLLM:
         stream = await self._client.aio.models.generate_content_stream(
             model=self.model,
             contents=self.build_contents(turns),
-            config=self.build_config(system, tools_enabled),
+            config=self.build_config(system, tools_enabled, self.model),
         )
         async for chunk in stream:
             if not chunk.candidates or not chunk.candidates[0].content:

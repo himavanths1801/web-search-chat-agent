@@ -5,7 +5,16 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.agent import FALLBACK_ANSWER, Agent, Done, PrefixStripper, Searching, Sources, Token
-from app.llm import FunctionCall, GeminiLLM, StepEnd, TextDelta, ToolCalls, ToolResult, Turn
+from app.llm import (
+    FunctionCall,
+    GeminiLLM,
+    StepEnd,
+    TextDelta,
+    ToolCalls,
+    ToolResult,
+    Turn,
+    thinking_config_for,
+)
 from app.memory import Memory
 from app.tools.providers import SearchResult
 from app.tools.web_search import WebSearch
@@ -331,9 +340,43 @@ def test_gemini_exposes_exactly_one_function_declaration():
     assert decl.parameters_json_schema["required"] == ["query"]
     assert decl.parameters_json_schema["properties"]["recency"]["enum"] == ["day", "week", "month", "year"]
     assert cfg.automatic_function_calling.disable is True
-    assert cfg.thinking_config.thinking_budget == 0
     assert cfg.system_instruction == "sys"
     assert cfg.tool_config.function_calling_config.mode == "AUTO"
+
+
+def test_thinking_setting_for_gemini_3_uses_level_low_not_budget():
+    from google.genai import types
+
+    cfg = GeminiLLM.build_config("sys", True, "gemini-3.8-flash")
+    assert cfg.thinking_config.thinking_level == types.ThinkingLevel.LOW
+    assert cfg.thinking_config.thinking_budget is None
+    # default model is the 3.8 one
+    assert GeminiLLM.build_config("sys", True).thinking_config.thinking_level == types.ThinkingLevel.LOW
+
+
+def test_thinking_setting_for_gemini_2_5_uses_budget_zero():
+    tc = thinking_config_for("gemini-2.5-flash")
+    assert tc.thinking_budget == 0 and tc.thinking_level is None
+    cfg = GeminiLLM.build_config("sys", True, "gemini-2.5-flash")
+    assert cfg.thinking_config.thinking_budget == 0
+
+
+def test_default_model_and_env_override(monkeypatch):
+    import importlib
+
+    import dotenv
+
+    from app import config
+
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)  # ignore a real .env
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    assert importlib.reload(config).GEMINI_MODEL == "gemini-3.8-flash"
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash")
+    assert importlib.reload(config).GEMINI_MODEL == "gemini-2.5-flash"
+    monkeypatch.setenv("GEMINI_MODEL", "")  # blank value falls back to default
+    assert importlib.reload(config).GEMINI_MODEL == "gemini-3.8-flash"
+    monkeypatch.delenv("GEMINI_MODEL")
+    importlib.reload(config)
 
 
 def test_gemini_tools_off_uses_mode_none():
