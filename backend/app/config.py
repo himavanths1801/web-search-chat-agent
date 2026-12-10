@@ -22,4 +22,9 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GROQ_MODEL = os.getenv("GROQ_MODEL") or "llama-3.3-70b-versatile"
 
 # SQLite file holding the chat memory (gitignored). Defaults to backend/memory.db.
-MEMORY_DB_PATH = os.getenv("MEMORY_DB_PATH") or str(Path(__file__).resolve().parents[1] / "memory.db")
+# Demo mode for trying the UI without API keys: scripted model, canned search results.
+FAKE_LLM = os.getenv("FAKE_LLM", "").lower() in ("1", "true", "yes")
+
+MEMORY_DB_PATH = os.getenv("MEMORY_DB_PATH") or str(
+    Path(__file__).resolve().parents[1] / ("memory.fake.db" if FAKE_LLM else "memory.db")
+)

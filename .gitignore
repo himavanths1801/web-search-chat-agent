@@ -1,5 +1,5 @@
 .env
-memory.db
+memory*.db
 node_modules/
 __pycache__/
 *.pyc

@@ -22,9 +22,14 @@ def create_app(services: Services | None = None) -> FastAPI:
             status_code=422,
         )
 
+    if config.FAKE_LLM:
+        logging.getLogger(__name__).warning(
+            "FAKE_LLM is on: replies are scripted demo output, not a real model."
+        )
+
     @app.get("/health")
     def health():
-        return {"status": "ok"}
+        return {"status": "ok", "mode": "fake"} if config.FAKE_LLM else {"status": "ok"}
 
     app.include_router(router)
     return app

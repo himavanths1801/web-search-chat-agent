@@ -62,12 +62,22 @@ class Services:
     @property
     def search(self) -> WebSearch:
         if self._search is None:
-            self._search = WebSearch(make_provider(config.TAVILY_API_KEY))
+            if config.FAKE_LLM:
+                from .fake_mode import DemoProvider
+
+                self._search = WebSearch(DemoProvider())
+            else:
+                self._search = WebSearch(make_provider(config.TAVILY_API_KEY))
         return self._search
 
     @property
     def llm(self) -> LLM:
         if self._llm is None:
+            if config.FAKE_LLM:
+                from .fake_mode import FakeLLM
+
+                self._llm = FakeLLM()
+                return self._llm
             if not config.GEMINI_API_KEY:
                 raise ConfigError("GEMINI_API_KEY is not set")
             self._llm = make_llm()
