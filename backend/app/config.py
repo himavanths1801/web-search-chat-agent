@@ -13,3 +13,10 @@ AGENT_TZ = os.getenv("AGENT_TZ", "Asia/Kolkata")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-4-hydrogen"
 # Gemini 3+/4 only (Gemini 2.x uses thinking_budget=0 instead): minimal|low|medium|high|xhigh
 GEMINI_THINKING_LEVEL = (os.getenv("GEMINI_THINKING_LEVEL") or "low").lower()
+
+# Optional fallback LLM. Used only when Gemini fails with a 429, a 5xx or a timeout.
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+# PLACEHOLDER DEFAULT: not verified against Groq's current model list (the docs were
+# unreachable when this was written). Check console.groq.com/docs/models for a
+# tool-calling model and set GROQ_MODEL if this ID is retired.
+GROQ_MODEL = os.getenv("GROQ_MODEL") or "llama-3.3-70b-versatile"
