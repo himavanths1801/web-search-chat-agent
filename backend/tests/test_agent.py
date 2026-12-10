@@ -333,7 +333,7 @@ def test_prefix_stripper_passthrough_and_brackets():
 # ---- Gemini request building (no network) -------------------------------
 
 def test_gemini_exposes_exactly_one_function_declaration():
-    cfg = GeminiLLM.build_config("sys", tools_enabled=True)
+    cfg = GeminiLLM.build_config("sys", tools_enabled=True, model="gemini-4-hydrogen")
     (tool,) = cfg.tools
     (decl,) = tool.function_declarations
     assert decl.name == "web_search"
@@ -344,24 +344,37 @@ def test_gemini_exposes_exactly_one_function_declaration():
     assert cfg.tool_config.function_calling_config.mode == "AUTO"
 
 
-def test_thinking_setting_for_gemini_3_uses_level_low_not_budget():
+def test_gemini_4_hydrogen_uses_thinking_level_low_not_budget():
     from google.genai import types
 
-    cfg = GeminiLLM.build_config("sys", True, "gemini-3.8-flash")
+    cfg = GeminiLLM.build_config("sys", True, "gemini-4-hydrogen")
     assert cfg.thinking_config.thinking_level == types.ThinkingLevel.LOW
     assert cfg.thinking_config.thinking_budget is None
-    # default model is the 3.8 one
-    assert GeminiLLM.build_config("sys", True).thinking_config.thinking_level == types.ThinkingLevel.LOW
+    cfg = GeminiLLM.build_config("sys", True, "gemini-3.8-flash")
+    assert cfg.thinking_config.thinking_level == types.ThinkingLevel.LOW
+
+
+def test_thinking_level_is_overridable_and_validated():
+    from google.genai import types
+
+    tc = thinking_config_for("gemini-4-hydrogen", "MINIMAL")  # case-insensitive
+    assert tc.thinking_level == types.ThinkingLevel.MINIMAL
+    assert thinking_config_for("gemini-4-hydrogen", "xhigh").thinking_level == types.ThinkingLevel.XHIGH
+    with pytest.raises(ValueError, match="Invalid thinking level"):
+        thinking_config_for("gemini-4-hydrogen", "fastest")
+    with pytest.raises(ValueError):
+        GeminiLLM(api_key="dummy", model="gemini-4-hydrogen", thinking_level="nope")
+    assert GeminiLLM(api_key="dummy", model="gemini-4-hydrogen", thinking_level="minimal")
 
 
 def test_thinking_setting_for_gemini_2_5_uses_budget_zero():
-    tc = thinking_config_for("gemini-2.5-flash")
+    tc = thinking_config_for("gemini-2.5-flash", "high")  # level ignored for 2.x
     assert tc.thinking_budget == 0 and tc.thinking_level is None
     cfg = GeminiLLM.build_config("sys", True, "gemini-2.5-flash")
     assert cfg.thinking_config.thinking_budget == 0
 
 
-def test_default_model_and_env_override(monkeypatch):
+def test_default_model_level_and_env_overrides(monkeypatch):
     import importlib
 
     import dotenv
@@ -370,17 +383,25 @@ def test_default_model_and_env_override(monkeypatch):
 
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)  # ignore a real .env
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
-    assert importlib.reload(config).GEMINI_MODEL == "gemini-3.8-flash"
+    monkeypatch.delenv("GEMINI_THINKING_LEVEL", raising=False)
+    c = importlib.reload(config)
+    assert c.GEMINI_MODEL == "gemini-4-hydrogen" and c.GEMINI_THINKING_LEVEL == "low"
+
     monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash")
-    assert importlib.reload(config).GEMINI_MODEL == "gemini-2.5-flash"
-    monkeypatch.setenv("GEMINI_MODEL", "")  # blank value falls back to default
-    assert importlib.reload(config).GEMINI_MODEL == "gemini-3.8-flash"
-    monkeypatch.delenv("GEMINI_MODEL")
+    monkeypatch.setenv("GEMINI_THINKING_LEVEL", "MINIMAL")
+    c = importlib.reload(config)
+    assert c.GEMINI_MODEL == "gemini-2.5-flash" and c.GEMINI_THINKING_LEVEL == "minimal"
+
+    monkeypatch.setenv("GEMINI_MODEL", "")  # blank values fall back to the defaults
+    monkeypatch.setenv("GEMINI_THINKING_LEVEL", "")
+    c = importlib.reload(config)
+    assert c.GEMINI_MODEL == "gemini-4-hydrogen" and c.GEMINI_THINKING_LEVEL == "low"
+    monkeypatch.undo()
     importlib.reload(config)
 
 
 def test_gemini_tools_off_uses_mode_none():
-    cfg = GeminiLLM.build_config("sys", tools_enabled=False)
+    cfg = GeminiLLM.build_config("sys", tools_enabled=False, model="gemini-4-hydrogen")
     assert cfg.tool_config.function_calling_config.mode == "NONE"
     assert len(cfg.tools[0].function_declarations) == 1
 

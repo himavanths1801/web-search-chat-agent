@@ -10,4 +10,6 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")
 AGENT_TZ = os.getenv("AGENT_TZ", "Asia/Kolkata")
 # Model is configurable so a retired model can be swapped without code changes.
-GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.8-flash"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-4-hydrogen"
+# Gemini 3+/4 only (Gemini 2.x uses thinking_budget=0 instead): minimal|low|medium|high|xhigh
+GEMINI_THINKING_LEVEL = (os.getenv("GEMINI_THINKING_LEVEL") or "low").lower()

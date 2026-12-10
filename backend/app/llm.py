@@ -63,18 +63,28 @@ class LLM(Protocol):
         ...
 
 
-def thinking_config_for(model: str):
-    """Lowest-latency thinking setting the model accepts.
+THINKING_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
 
-    Gemini 2.x uses an integer budget (0 = thinking off). Gemini 3.x replaced
-    it with `thinking_level`; 3.8 Flash does not accept "minimal", so the
-    fastest valid level there is "low".
+
+def thinking_config_for(model: str, level: str = "low"):
+    """Thinking setting for speed.
+
+    Gemini 2.x uses an integer budget (0 = thinking off). Gemini 3 and later
+    replaced it with `thinking_level`. Which levels a given model accepts is
+    decided by the API, not the SDK: "minimal" is the fastest level in the SDK
+    enum, but Gemini 3.8 Flash is documented to reject it, so the default is
+    "low" and it can be changed with GEMINI_THINKING_LEVEL.
     """
     from google.genai import types
 
     m = re.search(r"gemini-(\d+)", model)
     if m and int(m.group(1)) >= 3:
-        return types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW)
+        level = (level or "low").lower()
+        if level not in THINKING_LEVELS:
+            raise ValueError(
+                f"Invalid thinking level {level!r}. Use one of: {', '.join(THINKING_LEVELS)}."
+            )
+        return types.ThinkingConfig(thinking_level=types.ThinkingLevel[level.upper()])
     return types.ThinkingConfig(thinking_budget=0)
 
 
@@ -83,10 +93,12 @@ class GeminiLLM:
     the agent loop runs tools itself. Thinking is kept to the model's lowest
     valid setting for speed (see thinking_config_for)."""
 
-    def __init__(self, api_key: str, model: str):
+    def __init__(self, api_key: str, model: str, thinking_level: str = "low"):
         from google import genai
 
         self.model = model
+        self.thinking_level = thinking_level
+        thinking_config_for(model, thinking_level)  # fail fast on a bad level
         self._client = genai.Client(api_key=api_key)
 
     # -- request building (pure, unit-tested) ---------------------------------
@@ -102,7 +114,9 @@ class GeminiLLM:
         )
 
     @staticmethod
-    def build_config(system: str, tools_enabled: bool, model: str = "gemini-3.8-flash"):
+    def build_config(
+        system: str, tools_enabled: bool, model: str, thinking_level: str = "low"
+    ):
         from google.genai import types
 
         # The single declaration is always present, so earlier function calls
@@ -116,7 +130,7 @@ class GeminiLLM:
                 function_calling_config=types.FunctionCallingConfig(mode=mode)
             ),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-            thinking_config=thinking_config_for(model),
+            thinking_config=thinking_config_for(model, thinking_level),
         )
 
     @staticmethod
@@ -163,7 +177,9 @@ class GeminiLLM:
         stream = await self._client.aio.models.generate_content_stream(
             model=self.model,
             contents=self.build_contents(turns),
-            config=self.build_config(system, tools_enabled, self.model),
+            config=self.build_config(
+                system, tools_enabled, self.model, self.thinking_level
+            ),
         )
         async for chunk in stream:
             if not chunk.candidates or not chunk.candidates[0].content:
