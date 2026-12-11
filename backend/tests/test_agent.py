@@ -90,7 +90,8 @@ def test_no_search_needed(env):
     )
     events = collect(agent.chat("Explain how a hash map works"))
 
-    assert [e.text for e in events if isinstance(e, Token)] == ["A hash map ", "stores key-value pairs."]
+    # the citation filter may move a trailing space into the next chunk; the text is the same
+    assert "".join(e.text for e in events if isinstance(e, Token)) == "A hash map stores key-value pairs."
     done = events[-1]
     assert isinstance(done, Done) and done.answer == "A hash map stores key-value pairs."
     assert done.sources == []
@@ -194,7 +195,10 @@ def test_model_still_calling_tools_on_last_round_is_ignored(env):
     events = collect(agent.chat("q"))
     assert len(llm.calls) == 3  # hard cap, no fourth round
     assert [q for q, _ in provider.queries] == ["one", "two"]  # 'three' never executed
-    assert events[-1].answer == FALLBACK_ANSWER
+    # no text came back, but sources were found: an honest answer listing them, not the generic apology
+    answer = events[-1].answer
+    assert answer.startswith("I searched, but I couldn't turn the results into a reliable answer")
+    assert "[Result for one](https://example.com/one)" in answer and "two" in answer
 
 
 def test_unknown_tool_is_rejected_with_text_error(env):
@@ -255,6 +259,7 @@ def test_older_message_is_recalled_into_prompt(env):
     memory, _ = env
     base = NOW - timedelta(days=3)
     memory.add("user", "My dog is called Biscuit and he loves swimming", base)
+    memory.add("assistant", "Biscuit is a lovely name.", base + timedelta(seconds=30))  # answered
     for i in range(24):
         memory.add("user" if i % 2 == 0 else "assistant", f"unrelated chat {i}", base + timedelta(minutes=i + 1))
     agent, llm, _, _ = make_agent(env, [[TextDelta("Biscuit!")]])
@@ -306,15 +311,19 @@ def test_model_echoing_timestamp_prefix_is_stripped(env):
     assert memory.all()[-1].content == "Hello there."
 
 
-def test_consecutive_same_side_history_is_merged(env):
+def test_consecutive_same_side_history_is_still_merged(env):
+    """Defensive: two assistant messages in a row (possible when two requests
+    overlap) become one model turn instead of breaking role alternation."""
     memory, _ = env
-    memory.add("user", "first (reply failed)", NOW - timedelta(hours=2))
-    memory.add("user", "second", NOW - timedelta(hours=1))
+    memory.add("user", "question one", NOW - timedelta(hours=3))
+    memory.add("user", "question two", NOW - timedelta(hours=2))
+    memory.add("assistant", "answer one", NOW - timedelta(hours=1, minutes=30))
+    memory.add("assistant", "answer two", NOW - timedelta(hours=1))
     agent, llm, _, _ = make_agent(env, [[TextDelta("ok")]])
     collect(agent.chat("third"))
     turns = llm.calls[0][1]
-    assert len(turns) == 1 and turns[0].role == "user"
-    assert turns[0].text.count("[2026-12-10") == 3
+    assert [t.role for t in turns] == ["user", "model", "user"]
+    assert "answer one" in turns[1].text and "answer two" in turns[1].text
 
 
 # ---- PrefixStripper ------------------------------------------------------
@@ -341,7 +350,6 @@ def test_gemini_exposes_exactly_one_function_declaration():
     assert decl.parameters_json_schema["properties"]["recency"]["enum"] == ["day", "week", "month", "year"]
     assert cfg.automatic_function_calling.disable is True
     assert cfg.system_instruction == "sys"
-    assert cfg.tool_config.function_calling_config.mode == "AUTO"
 
 
 def test_gemini_4_hydrogen_uses_thinking_level_low_not_budget():
@@ -385,7 +393,7 @@ def test_default_model_level_and_env_overrides(monkeypatch):
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
     monkeypatch.delenv("GEMINI_THINKING_LEVEL", raising=False)
     c = importlib.reload(config)
-    assert c.GEMINI_MODEL == "gemini-4-hydrogen" and c.GEMINI_THINKING_LEVEL == "low"
+    assert c.GEMINI_MODEL == "gemini-3.5-flash-lite" and c.GEMINI_THINKING_LEVEL == "low"
 
     monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash")
     monkeypatch.setenv("GEMINI_THINKING_LEVEL", "MINIMAL")
@@ -395,15 +403,40 @@ def test_default_model_level_and_env_overrides(monkeypatch):
     monkeypatch.setenv("GEMINI_MODEL", "")  # blank values fall back to the defaults
     monkeypatch.setenv("GEMINI_THINKING_LEVEL", "")
     c = importlib.reload(config)
-    assert c.GEMINI_MODEL == "gemini-4-hydrogen" and c.GEMINI_THINKING_LEVEL == "low"
+    assert c.GEMINI_MODEL == "gemini-3.5-flash-lite" and c.GEMINI_THINKING_LEVEL == "low"
     monkeypatch.undo()
     importlib.reload(config)
 
 
-def test_gemini_tools_off_uses_mode_none():
-    cfg = GeminiLLM.build_config("sys", tools_enabled=False, model="gemini-4-hydrogen")
-    assert cfg.tool_config.function_calling_config.mode == "NONE"
-    assert len(cfg.tools[0].function_declarations) == 1
+def test_gemini_final_round_has_no_tool_declaration_at_all():
+    cfg = GeminiLLM.build_config("sys", tools_enabled=False, model="gemini-3.5-flash-lite")
+    assert cfg.tools is None and cfg.tool_config is None
+    assert cfg.system_instruction == "sys"
+    assert cfg.thinking_config.thinking_level is not None  # thinking setting is unchanged
+
+
+def test_gemini_final_round_sends_all_earlier_tool_traffic_as_text():
+    """No tool is declared on the last round, so nothing may refer to one."""
+    from google.genai import types
+
+    raw = types.Content(role="model", parts=[types.Part(
+        function_call=types.FunctionCall(name="web_search", args={"query": "a"}), thought_signature=b"s")])
+    turns = [
+        Turn("user", "compare a and b"),
+        Turn("model", "", calls=[FunctionCall("web_search", {"query": "a"}, "1"),
+                                 FunctionCall("web_search", {"query": "b"}, "2")], raw=raw),
+        Turn("tool", results=[ToolResult("web_search", "result a", "1"), ToolResult("web_search", "result b", "2")]),
+    ]
+    structured = GeminiLLM.build_contents(turns)
+    assert structured[1] is raw and structured[2].parts[0].function_response is not None
+
+    flat = GeminiLLM.build_contents(turns, flatten_tools=True)
+    assert [c.role for c in flat] == ["user", "model", "user"]
+    for c in flat:
+        for part in c.parts:
+            assert part.function_call is None and part.function_response is None
+    assert "result a" in flat[2].parts[0].text and "result b" in flat[2].parts[0].text
+    assert '"query": "a"' in flat[1].parts[0].text
 
 
 def test_gemini_contents_keep_gemini_made_function_calls_structured():

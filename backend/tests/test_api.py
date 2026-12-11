@@ -80,11 +80,9 @@ def test_stream_without_search(tmp_path):
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/event-stream")
     assert r.headers["cache-control"] == "no-cache"
-    assert events == [
-        ("token", {"text": "A hash map "}),
-        ("token", {"text": "maps keys."}),
-        ("done", {"model": "fake-model"}),
-    ]
+    assert [e for e, _ in events] == ["token", "token", "done"]
+    assert "".join(d["text"] for e, d in events if e == "token") == "A hash map maps keys."
+    assert events[-1] == ("done", {"model": "fake-model"})
 
 
 def test_stream_with_search_emits_searching_sources_tokens_done(tmp_path):

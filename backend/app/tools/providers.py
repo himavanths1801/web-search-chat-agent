@@ -64,22 +64,41 @@ class TavilyProvider:
         ]
 
 
+DEFAULT_DDG_BACKEND = "duckduckgo,brave"
+
+
 class DuckDuckGoProvider:
+    """Free fallback search via the ddgs package.
+
+    ddgs' default backend "auto" shuffles every engine, puts Wikipedia first and
+    works through them in small batches, which made searches take 4 to 5 s.
+    Here a fixed comma-separated list is used (default: duckduckgo + brave, two
+    different underlying providers, run in parallel), with a per-engine timeout.
+    """
+
     name = "duckduckgo"
 
-    def __init__(self, timeout: float = 8.0):
+    def __init__(self, timeout: float = 5.0, backend: str = DEFAULT_DDG_BACKEND):
         self._timeout = timeout
+        self._backend = backend
 
     def _search_sync(
         self, query: str, recency: str | None, max_results: int
     ) -> list[SearchResult]:
         from ddgs import DDGS
+        from ddgs.exceptions import DDGSException
 
-        raw = DDGS(timeout=int(self._timeout)).text(
-            query,
-            max_results=max_results,
-            timelimit=_DDG_TIMELIMIT.get(recency) if recency else None,
-        )
+        try:
+            raw = DDGS(timeout=int(self._timeout)).text(
+                query,
+                max_results=max_results,
+                timelimit=_DDG_TIMELIMIT.get(recency) if recency else None,
+                backend=self._backend,
+            )
+        except DDGSException as exc:
+            if "No results found" in str(exc):
+                return []  # an empty result, not a failure
+            raise
         return [
             SearchResult(
                 title=(r.get("title") or "").strip(),
@@ -97,8 +116,13 @@ class DuckDuckGoProvider:
         return await asyncio.to_thread(self._search_sync, query, recency, max_results)
 
 
-def make_provider(tavily_api_key: str = "", timeout: float = 8.0) -> SearchProvider:
-    """Tavily when a key is configured, otherwise DuckDuckGo."""
+def make_provider(
+    tavily_api_key: str = "",
+    timeout: float = 8.0,
+    ddg_timeout: float = 5.0,
+    ddg_backend: str = DEFAULT_DDG_BACKEND,
+) -> SearchProvider:
+    """Tavily when a key is configured (preferred), otherwise DuckDuckGo."""
     if tavily_api_key:
         return TavilyProvider(tavily_api_key, timeout)
-    return DuckDuckGoProvider(timeout)
+    return DuckDuckGoProvider(ddg_timeout, ddg_backend)

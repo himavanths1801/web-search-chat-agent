@@ -178,13 +178,29 @@ def test_single_tool_in_openai_format_from_tool_spec():
     assert tool["function"]["parameters"] == TOOL_SPEC["parameters"]
 
 
-def test_payload_tool_choice_auto_then_none():
+def test_payload_has_tools_until_the_final_round_which_has_none_at_all():
     g = GroqLLM("k", "some-model")
     on = g.build_payload("sys", [Turn("user", "hi")], tools_enabled=True)
     off = g.build_payload("sys", [Turn("user", "hi")], tools_enabled=False)
     assert on["model"] == "some-model" and on["stream"] is True
-    assert on["tool_choice"] == "auto" and off["tool_choice"] == "none"
-    assert len(on["tools"]) == 1 and len(off["tools"]) == 1
+    assert on["tool_choice"] == "auto" and len(on["tools"]) == 1
+    assert "tools" not in off and "tool_choice" not in off  # no tool declaration whatsoever
+
+
+def test_groq_final_round_turns_tool_traffic_into_plain_text_messages():
+    turns = [
+        Turn("user", "compare a and b"),
+        Turn("model", "", calls=[FunctionCall("web_search", {"query": "a"}, "c1"),
+                                 FunctionCall("web_search", {"query": "b"}, None)]),
+        Turn("tool", results=[ToolResult("web_search", "result a", "c1"), ToolResult("web_search", "result b", None)]),
+    ]
+    msgs = build_messages("SYS", turns, flatten_tools=True)
+    assert [m["role"] for m in msgs] == ["system", "user", "assistant", "user"]
+    assert not any("tool_calls" in m or m["role"] == "tool" for m in msgs)
+    assert "result a" in msgs[3]["content"] and "result b" in msgs[3]["content"]
+    assert '"query": "a"' in msgs[2]["content"]
+    # earlier rounds keep the structured format
+    assert any("tool_calls" in m for m in build_messages("SYS", turns))
 
 
 def test_messages_pair_tool_calls_with_results_and_generate_missing_ids():

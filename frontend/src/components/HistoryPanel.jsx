@@ -18,7 +18,14 @@ export default function HistoryPanel({ open, onClose, history, error }) {
           <ol className="history-list">
             {[...questions].reverse().map((m) => (
               <li key={m.id}>
-                <time dateTime={m.timestamp}>{m.local_time}</time>
+                <time dateTime={m.timestamp}>
+                  {m.local_time}
+                  {m.answered === false && (
+                    <span className="tag" title="This question got no reply, so it is not used as context.">
+                      no reply
+                    </span>
+                  )}
+                </time>
                 <span className="q">{m.content}</span>
               </li>
             ))}

@@ -36,6 +36,14 @@ CREATE TABLE IF NOT EXISTS messages (
 """
 
 
+# A user message is "unanswered" when the message right after it is not an
+# assistant message (the reply failed or never finished). Such questions stay
+# in the history but are kept out of the model's context.
+_UNANSWERED = """(m.role = 'user' AND COALESCE(
+    (SELECT n.role FROM messages n
+      WHERE n.id = (SELECT MIN(id) FROM messages WHERE id > m.id)), '') <> 'assistant')"""
+
+
 @dataclass(frozen=True)
 class Message:
     id: int
@@ -96,38 +104,58 @@ class Memory:
             conn.close()
         return Message(id=msg_id, role=role, content=content, timestamp=ts)
 
-    def recent(self, n: int) -> list[Message]:
-        """The last `n` messages, oldest first."""
+    def recent(self, n: int, answered_only: bool = False) -> list[Message]:
+        """The last `n` messages, oldest first. With `answered_only`, questions
+        that never got a reply are left out (use this for the model's context)."""
         if n <= 0:
             return []
+        where = f"WHERE NOT {_UNANSWERED}" if answered_only else ""
         conn = self._connect()
         try:
             rows = conn.execute(
-                "SELECT * FROM messages ORDER BY id DESC LIMIT ?", (n,)
+                f"SELECT * FROM messages m {where} ORDER BY m.id DESC LIMIT ?", (n,)
             ).fetchall()
         finally:
             conn.close()
         return [self._row(r) for r in reversed(rows)]
 
-    def recall(self, query: str, before_id: int | None = None, k: int = 5) -> list[Message]:
+    def unanswered_ids(self) -> set[int]:
+        """Ids of user messages that have no reply."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(f"SELECT m.id FROM messages m WHERE {_UNANSWERED}").fetchall()
+        finally:
+            conn.close()
+        return {r["id"] for r in rows}
+
+    def recall(
+        self,
+        query: str,
+        before_id: int | None = None,
+        k: int = 5,
+        answered_only: bool = False,
+    ) -> list[Message]:
         """Older messages that share keywords with `query`.
 
         Only messages with id < before_id are considered (pass the id of the
         oldest message already in the prompt so nothing is repeated). Score is
         the number of shared keywords; ties go to the more recent message.
         Messages with no overlap are never returned. Result is oldest first.
+        With `answered_only`, questions that never got a reply are skipped.
         """
         q = keywords(query)
         if not q or k <= 0:
             return []
         conn = self._connect()
         try:
-            if before_id is None:
-                rows = conn.execute("SELECT * FROM messages").fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM messages WHERE id < ?", (before_id,)
-                ).fetchall()
+            conds, args = [], []
+            if before_id is not None:
+                conds.append("m.id < ?")
+                args.append(before_id)
+            if answered_only:
+                conds.append(f"NOT {_UNANSWERED}")
+            where = f"WHERE {' AND '.join(conds)}" if conds else ""
+            rows = conn.execute(f"SELECT * FROM messages m {where}", args).fetchall()
         finally:
             conn.close()
         scored = []

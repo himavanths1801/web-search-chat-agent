@@ -9,7 +9,16 @@ from typing import AsyncIterator
 
 import httpx
 
-from .llm import FunctionCall, LLMEvent, StepEnd, TextDelta, ToolCalls, Turn
+from .llm import (
+    FunctionCall,
+    LLMEvent,
+    StepEnd,
+    TextDelta,
+    ToolCalls,
+    Turn,
+    calls_as_text,
+    results_as_text,
+)
 from .tools.web_search import TOOL_SPEC
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -34,9 +43,13 @@ def openai_tool() -> dict:
     }
 
 
-def build_messages(system: str, turns: list[Turn]) -> list[dict]:
+def build_messages(system: str, turns: list[Turn], flatten_tools: bool = False) -> list[dict]:
     """Turns -> OpenAI chat messages. Gemini's raw parts are ignored; tool call
-    ids are generated when missing so calls and results stay paired."""
+    ids are generated when missing so calls and results stay paired.
+
+    With `flatten_tools` (the final round, sent without any tool definitions)
+    earlier tool calls and results become plain text, so no message refers to a
+    tool that is not declared."""
     messages: list[dict] = [{"role": "system", "content": system}]
     pending_ids: list[str] = []
     counter = 0
@@ -44,6 +57,9 @@ def build_messages(system: str, turns: list[Turn]) -> list[dict]:
         if t.role == "user":
             messages.append({"role": "user", "content": t.text})
         elif t.role == "model":
+            if flatten_tools and t.calls:
+                messages.append({"role": "assistant", "content": calls_as_text(t)})
+                continue
             msg: dict = {"role": "assistant", "content": t.text or None}
             if t.calls:
                 pending_ids = []
@@ -62,6 +78,9 @@ def build_messages(system: str, turns: list[Turn]) -> list[dict]:
                 msg["tool_calls"] = tool_calls
             messages.append(msg)
         elif t.role == "tool":
+            if flatten_tools:
+                messages.append({"role": "user", "content": results_as_text(t)})
+                continue
             for i, r in enumerate(t.results):
                 cid = pending_ids[i] if i < len(pending_ids) else (r.id or f"call_{counter}")
                 messages.append(
@@ -86,14 +105,16 @@ class GroqLLM:
         self._transport = transport  # tests inject a mock transport
 
     def build_payload(self, system: str, turns: list[Turn], tools_enabled: bool) -> dict:
-        return {
+        payload = {
             "model": self.model,
-            "messages": build_messages(system, turns),
+            "messages": build_messages(system, turns, flatten_tools=not tools_enabled),
             "stream": True,
-            "tools": [openai_tool()],
-            # Tools off on the last round: the model must answer in text.
-            "tool_choice": "auto" if tools_enabled else "none",
         }
+        if tools_enabled:
+            payload["tools"] = [openai_tool()]
+            payload["tool_choice"] = "auto"
+        # Final round: no tool definitions at all, so the model can only answer in text.
+        return payload
 
     async def stream(
         self, system: str, turns: list[Turn], tools_enabled: bool

@@ -67,7 +67,13 @@ class Services:
 
                 self._search = WebSearch(DemoProvider())
             else:
-                self._search = WebSearch(make_provider(config.TAVILY_API_KEY))
+                self._search = WebSearch(
+                    make_provider(
+                        config.TAVILY_API_KEY,
+                        ddg_timeout=config.DDG_TIMEOUT,
+                        ddg_backend=config.DDG_BACKEND,
+                    )
+                )
         return self._search
 
     @property
@@ -163,6 +169,7 @@ async def chat(body: ChatRequest, request: Request):
 def history(request: Request):
     services = get_services(request)
     tz = ZoneInfo(services.tz_name)
+    unanswered = services.memory.unanswered_ids()
     return {
         "timezone": services.tz_name,
         "messages": [
@@ -172,6 +179,9 @@ def history(request: Request):
                 "content": m.content,
                 "timestamp": m.timestamp.isoformat(),  # UTC
                 "local_time": m.timestamp.astimezone(tz).strftime("%Y-%m-%d %H:%M %Z"),
+                # False for a question whose reply failed: shown in the history,
+                # but never sent to the model as context.
+                "answered": m.id not in unanswered,
             }
             for m in services.memory.all()
         ],

@@ -45,7 +45,9 @@ def test_plain_reply_is_labelled_demo_and_uses_demo_model(client):
 def test_search_trigger_runs_fake_search_with_demo_sources(client):
     evs = events(client, "What is the latest Python?")
     assert [e for e, _ in evs][:2] == ["searching", "sources"]
-    assert all(s["url"].startswith("https://example.com/demo-") for s in evs[1][1]["sources"])
+    import re
+
+    assert all(re.match(r"https://(\w+\.)?example\.com/demo-\d", s["url"]) for s in evs[1][1]["sources"])
     assert "Demo mode" in "".join(d["text"] for e, d in evs if e == "token")
 
 
@@ -57,3 +59,11 @@ def test_fallback_trigger_sets_fallback_flag(client):
 def test_error_trigger_gives_friendly_error(client):
     evs = events(client, "please error")
     assert evs[-1][0] == "error" and evs[-1][1]["code"] == "unavailable"
+
+
+def test_table_trigger_streams_a_table_with_citation_markers_removed(client):
+    evs = events(client, "show a table please")
+    text = "".join(d["text"] for e, d in evs if e == "token")
+    assert "| City | Conditions | Note |" in text and "|---|---|---|" in text
+    assert "†" not in text and "【" not in text and "[2" not in text
+    assert evs[-1] == ("done", {"model": "fake-demo"})

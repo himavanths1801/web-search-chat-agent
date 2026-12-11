@@ -240,8 +240,8 @@ def test_duckduckgo_maps_fields_and_recency(monkeypatch):
         def __init__(self, timeout=None):
             captured["timeout"] = timeout
 
-        def text(self, query, max_results, timelimit):
-            captured.update(query=query, max_results=max_results, timelimit=timelimit)
+        def text(self, query, max_results, timelimit, backend):
+            captured.update(query=query, max_results=max_results, timelimit=timelimit, backend=backend)
             return [
                 {"title": "DDG", "href": "https://d.com", "body": "text"},
                 {"title": "skip", "href": "", "body": "x"},
@@ -250,9 +250,10 @@ def test_duckduckgo_maps_fields_and_recency(monkeypatch):
     import ddgs
 
     monkeypatch.setattr(ddgs, "DDGS", FakeDDGS)
-    out = run(DuckDuckGoProvider(timeout=8).search("q", "week", 5))
+    out = run(DuckDuckGoProvider(timeout=8, backend="duckduckgo,brave").search("q", "week", 5))
     assert out == [SearchResult("DDG", "https://d.com", "text")]
-    assert captured == {"timeout": 8, "query": "q", "max_results": 5, "timelimit": "w"}
+    assert captured == {"timeout": 8, "query": "q", "max_results": 5, "timelimit": "w",
+                        "backend": "duckduckgo,brave"}
 
 
 def test_tool_spec_is_single_web_search_function():

@@ -4,7 +4,7 @@ For trying the UI without API keys. Nothing here talks to any real service,
 and every reply says it is a demo. Trigger words in your message pick the
 behaviour: "latest"/"news"/"price"/"search" run a (fake) search, "fallback"
 shows the backup-model notice, "error" shows a friendly error, "slow" streams
-slowly. Anything else gets a short scripted markdown reply.
+slowly, "table" shows a markdown table (with citation markers that get stripped). Anything else gets a short scripted markdown reply.
 """
 from __future__ import annotations
 
@@ -29,10 +29,12 @@ class DemoProvider:
 
     async def search(self, query: str, recency: str | None, max_results: int) -> list[SearchResult]:
         await asyncio.sleep(0.8)  # long enough to see the "Searching" indicator
+        # Title shapes real results have: a trailing domain, a trailing site name, plain.
         return [
-            SearchResult(f"Demo source {i}: {query}", f"https://example.com/demo-{i}", "Canned demo snippet.")
-            for i in (1, 2, 3)
-        ]
+            SearchResult(f"Demo forecast for {query} - example.com", "https://example.com/demo-1", "Canned demo snippet."),
+            SearchResult(f"Demo source 2: {query} | Example News", "https://news.example.com/demo-2", "Canned demo snippet."),
+            SearchResult(f"Demo source 3: {query}", "https://example.com/demo-3", "Canned demo snippet."),
+        ][:max_results]
 
 
 def _words(text: str, delay: float) -> list[str]:
@@ -69,6 +71,19 @@ class FakeLLM:
             raise ServerError(503, {"error": {"message": "demo error"}})
         if tools_enabled and any(w in q for w in SEARCH_WORDS):
             yield ToolCalls([FunctionCall("web_search", {"query": shown or "demo query"}, None)])
+            yield StepEnd(model=MODEL)
+            return
+
+        if "table" in q:
+            text = (
+                "**Demo mode:** a scripted comparison table.\n\n"
+                "| City | Conditions | Note |\n|---|---|---|\n"
+                "| Bangalore | Mild, showers likely 【1†Demo source 1】 | placeholder |\n"
+                "| Delhi | Warm and hazy [2†Demo source 2] | placeholder |\n\n"
+                "The values above are placeholders."
+            )
+            async for ev in self._say(text, delay):
+                yield ev
             yield StepEnd(model=MODEL)
             return
 

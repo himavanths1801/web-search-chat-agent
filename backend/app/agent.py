@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 from .llm import LLM, FunctionCall, StepEnd, TextDelta, ToolCalls, ToolResult, Turn
 from .memory import Memory, Message
+from .text_filters import CitationStripper, PrefixStripper  # noqa: F401  (PrefixStripper re-exported)
 from .tools.providers import SearchResult
 from .tools.web_search import TOOL_NAME, WebSearch
 
@@ -27,6 +28,22 @@ RECENT_MESSAGES = 20
 RECALL_K = 5
 RECALL_CHARS = 600
 FALLBACK_ANSWER = "Sorry, I couldn't produce an answer. Please try again."
+MAX_LISTED_SOURCES = 5
+
+
+def sources_answer(sources: list[SearchResult]) -> str:
+    """Honest answer for when the model returned no text but searches found sources."""
+    if not sources:
+        return FALLBACK_ANSWER
+    lines = [
+        "I searched, but I couldn't turn the results into a reliable answer, "
+        "so I can't confirm the details. These are the sources I found:",
+        "",
+    ]
+    for src in sources[:MAX_LISTED_SOURCES]:
+        title = " ".join((src.title or src.url).split()).replace("[", "(").replace("]", ")")
+        lines.append(f"- [{title}]({src.url})")
+    return "\n".join(lines)
 
 
 # ---- events the API layer will turn into SSE ------------------------------
@@ -66,18 +83,29 @@ Current date and time: {now} (time zone: {tz}). Use this for "today", "now", "th
 
 When to search:
 - Answer stable questions (concepts, how things work, maths, code, history, definitions, advice) from your own knowledge. Do not search for them.
-- Use web_search only for things that can change or that you cannot know: news, prices, scores, "latest", "current", "today", recent releases, who currently holds a role, and similar.
-- You may call web_search several times in one step for independent sub-questions. Use the recency argument when the question is about recent events. You have a small number of search rounds, so make each query specific.
+- Search only when needed: for things that can change or that you cannot know, such as news, prices, scores, weather, "latest", "current", "today", recent releases, who currently holds a role.
+- Use one web_search call per distinct subject (for example one per city). When there are several subjects, make all of those calls in the same step so they run in parallel. Do not repeat a search you already did, and do not search again just to double-check.
+- You have at most two search rounds. After that you must answer with what you have.
+- Use the recency argument when the question is about recent events.
 
 Accuracy:
 - When you searched, base your answer only on the search results. Do not add facts from memory that the results do not support. If results are thin or conflict, say so.
-- Name the sources you used (site name or page title).
+- If the results do not contain the data asked for (for example live weather or an exact price), say so plainly, then give what the sources do say. Never invent the missing numbers.
+- Name the sources you used in plain words (site name or page title).
 - If you do not know, or the results do not answer the question, say "I'm not sure" instead of guessing. If a search failed, say that it failed.
 
-Style: be concise and direct. Markdown is fine (short lists, bold, links).
+Style:
+- Keep answers short by default: a few sentences or a short list, unless the user asks for depth.
+- Markdown is fine (short lists, bold, links, and a table when comparing items). Do not output raw HTML tags.
+- Do not write citation markers such as 【1†source】 or [1†source].
 
 Chat history: every message in this conversation is prefixed with [YYYY-MM-DD HH:MM TZ], the time it was sent in the user's time zone. Use these times to answer questions such as "what did I ask and when". Never write such a prefix yourself in your replies.
 {recalled}"""
+
+# Added to the system prompt on the last round, when no tool is available.
+FINAL_ROUND_NOTE = """
+
+FINAL STEP: you cannot search any more. Answer now, using only what the searches above returned. Say clearly what you could not confirm."""
 
 
 def _stamp(ts: datetime, tz: ZoneInfo) -> str:
@@ -86,42 +114,6 @@ def _stamp(ts: datetime, tz: ZoneInfo) -> str:
 
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
-
-
-class PrefixStripper:
-    """Safety net: drops a leading [YYYY-MM-DD HH:MM TZ] if the model writes one
-    despite the instructions. Streams through untouched in the normal case."""
-
-    _PREFIX = re.compile(r"^\s*\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}[^\]\n]{0,12}\]\s*")
-    _MAX_HOLD = 40
-
-    def __init__(self):
-        self._buf = ""
-        self._started = False
-
-    def feed(self, chunk: str) -> str:
-        if self._started:
-            return chunk
-        self._buf += chunk
-        stripped = self._buf.lstrip()
-        if not stripped:
-            return ""  # only whitespace so far
-        if not stripped.startswith("["):
-            return self._release(self._buf)
-        m = self._PREFIX.match(self._buf)
-        if m:
-            return self._release(self._buf[m.end():])
-        if "]" in self._buf or len(self._buf) > self._MAX_HOLD:
-            return self._release(self._buf)  # a bracket, but not a timestamp
-        return ""
-
-    def flush(self) -> str:
-        return self._release(self._buf) if not self._started else ""
-
-    def _release(self, text: str) -> str:
-        self._started = True
-        self._buf = ""
-        return text
 
 
 class Agent:
@@ -180,9 +172,10 @@ class Agent:
     # -- the loop ---------------------------------------------------------
 
     async def chat(self, user_text: str) -> AsyncIterator[AgentEvent]:
-        recent = self.memory.recent(self.recent_n)
+        # Questions whose reply failed stay in the history panel but are not model context.
+        recent = self.memory.recent(self.recent_n, answered_only=True)
         recalled = (
-            self.memory.recall(user_text, before_id=recent[0].id, k=self.recall_k)
+            self.memory.recall(user_text, before_id=recent[0].id, k=self.recall_k, answered_only=True)
             if recent
             else []
         )
@@ -197,6 +190,7 @@ class Agent:
         else:
             turns.append(current)
 
+        citations = CitationStripper()
         stripper = PrefixStripper()
         answer_parts: list[str] = []
         all_sources: list[SearchResult] = []
@@ -208,10 +202,11 @@ class Agent:
             tools_enabled = round_no < self.max_rounds
             step_text, calls, raw, step_fallback = "", [], None, False
 
-            async for ev in self.llm.stream(system, turns, tools_enabled):
+            round_system = system if tools_enabled else system + FINAL_ROUND_NOTE
+            async for ev in self.llm.stream(round_system, turns, tools_enabled):
                 if isinstance(ev, TextDelta):
                     step_text += ev.text
-                    out = stripper.feed(ev.text)
+                    out = stripper.feed(citations.feed(ev.text))
                     if out:
                         answer_parts.append(out)
                         yield Token(out)
@@ -243,13 +238,13 @@ class Agent:
                 yield Sources(new_sources)
             turns.append(Turn(role="tool", results=[r for r, _ in results]))
 
-        tail = stripper.flush()
+        tail = stripper.feed(citations.flush()) + stripper.flush()
         if tail:
             answer_parts.append(tail)
             yield Token(tail)
         answer = "".join(answer_parts).strip()
         if not answer:
-            answer = FALLBACK_ANSWER
+            answer = sources_answer(all_sources)
             yield Token(answer)
 
         # Only the user message and the final answer are stored; tool calls

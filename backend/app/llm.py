@@ -70,14 +70,14 @@ class LLM(Protocol):
 THINKING_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
 
 
-def _calls_as_text(turn: Turn) -> str:
+def calls_as_text(turn: Turn) -> str:
     lines = [turn.text] if turn.text else []
     for c in turn.calls:
         lines.append(f"[Called {c.name} with arguments: {json.dumps(c.args or {}, ensure_ascii=False)}]")
     return "\n".join(lines)
 
 
-def _results_as_text(turn: Turn) -> str:
+def results_as_text(turn: Turn) -> str:
     return "\n\n".join(f"[Result of {r.name}]\n{r.text}" for r in turn.results)
 
 
@@ -134,23 +134,25 @@ class GeminiLLM:
     ):
         from google.genai import types
 
-        # The single declaration is always present, so earlier function calls
-        # in the history stay valid. "Tools off" is mode NONE: the model is
-        # not allowed to call anything and must answer in text.
-        mode = "AUTO" if tools_enabled else "NONE"
-        return types.GenerateContentConfig(
+        cfg = dict(
             system_instruction=system,
-            tools=[types.Tool(function_declarations=[GeminiLLM.function_declaration()])],
-            tool_config=types.ToolConfig(
-                function_calling_config=types.FunctionCallingConfig(mode=mode)
-            ),
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             thinking_config=thinking_config_for(model, thinking_level),
         )
+        if tools_enabled:
+            cfg["tools"] = [types.Tool(function_declarations=[GeminiLLM.function_declaration()])]
+        # Final round (tools_enabled=False): no tool declaration at all, so the
+        # model can only answer in text. build_contents then also turns earlier
+        # tool calls and results into text, so nothing refers to a tool that is
+        # not declared.
+        return types.GenerateContentConfig(**cfg)
 
     @staticmethod
-    def build_contents(turns: list[Turn]):
+    def build_contents(turns: list[Turn], flatten_tools: bool = False):
         """Turns -> Gemini contents.
+
+        With `flatten_tools` (the final, tools-off round) every earlier function
+        call and result is sent as plain text.
 
         A model turn with function calls but no `raw` was made by another model
         (the fallback), so it has no Gemini thought signature, and Gemini 3+
@@ -170,16 +172,16 @@ class GeminiLLM:
                 out.append(types.Content(role="user", parts=[types.Part(text=t.text)]))
                 foreign_calls = False
             elif t.role == "model":
-                foreign_calls = bool(t.calls) and t.raw is None
-                if t.raw is not None:
+                foreign_calls = bool(t.calls) and (t.raw is None or flatten_tools)
+                if foreign_calls:
+                    out.append(types.Content(role="model", parts=[types.Part(text=calls_as_text(t))]))
+                elif t.raw is not None:
                     out.append(t.raw)
-                elif foreign_calls:
-                    out.append(types.Content(role="model", parts=[types.Part(text=_calls_as_text(t))]))
                 else:
                     out.append(types.Content(role="model", parts=[types.Part(text=t.text)]))
             elif t.role == "tool":
                 if foreign_calls:
-                    out.append(types.Content(role="user", parts=[types.Part(text=_results_as_text(t))]))
+                    out.append(types.Content(role="user", parts=[types.Part(text=results_as_text(t))]))
                 else:
                     parts = [
                         types.Part(
@@ -206,7 +208,7 @@ class GeminiLLM:
         parts: list = []
         stream = await self._client.aio.models.generate_content_stream(
             model=self.model,
-            contents=self.build_contents(turns),
+            contents=self.build_contents(turns, flatten_tools=not tools_enabled),
             config=self.build_config(
                 system, tools_enabled, self.model, self.thinking_level
             ),
