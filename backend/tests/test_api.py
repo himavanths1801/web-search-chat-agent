@@ -13,7 +13,7 @@ from app.memory import Memory
 from app.tools.providers import SearchResult
 from app.tools.web_search import WebSearch
 
-SECRET = "AIzaSyFAKE-SECRET-KEY-1234"
+SECRET = "FAKE-KEY-FOR-TESTS-1234"
 
 
 # ---- test doubles ------------------------------------------------------------

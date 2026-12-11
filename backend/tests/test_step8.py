@@ -321,7 +321,7 @@ def test_ddg_backend_and_timeout_are_configurable(fake_ddgs):
 
 
 def test_tavily_is_still_preferred_when_its_key_is_set():
-    assert isinstance(make_provider("tvly-key", ddg_backend="mojeek"), TavilyProvider)
+    assert isinstance(make_provider("FAKE-TAVILY-KEY", ddg_backend="mojeek"), TavilyProvider)
 
 
 def test_ddg_total_time_stays_inside_the_tool_timeout():

@@ -189,7 +189,7 @@ def test_never_raises_even_if_provider_returns_garbage():
 # ---- providers -----------------------------------------------------------
 
 def test_make_provider_chooses_by_key():
-    assert make_provider("tvly-key").name == "tavily"
+    assert make_provider("FAKE-TAVILY-KEY").name == "tavily"
     assert make_provider("").name == "duckduckgo"
 
 

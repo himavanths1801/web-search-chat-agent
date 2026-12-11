@@ -20,7 +20,7 @@ How it works, trade-offs and what was tested are in [design.md](design.md).
 ## Requirements
 
 - Python 3.11 or newer
-- Node.js 18 or newer (for the front end)
+- Node.js 18 or newer, with npm (for the front end)
 - A free Gemini API key: https://aistudio.google.com/apikey
 - Optional: a Tavily key (better search), a Groq key (fallback model)
 
@@ -46,8 +46,23 @@ npm install
 cd ..
 ```
 
-If PowerShell refuses to run `Activate.ps1`, run
-`Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` first.
+Things that commonly trip people up on Windows:
+
+- **Run the commands from the repo root** (the folder that contains `README.md`,
+  `backend` and `frontend`), exactly as written. `.env` goes in that root folder, not in
+  `backend`.
+- **Execution policy.** If PowerShell says running scripts is disabled when you run
+  `Activate.ps1`, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` in that
+  window first. It only affects that window. (In `cmd.exe`, use `.venv\Scripts\activate.bat`.)
+- **Spaces in the folder path.** If your user or project folder name has a space (for
+  example `C:\Users\Jane Doe\...`), `cd` into it with quotes: `cd "C:\Users\Jane Doe\web-search-chat-agent"`.
+  After that, the relative commands below work as written.
+- **`.env` must not become `.env.txt`.** Notepad may add `.txt` when saving. In the save
+  dialog choose "All files" and keep the name `.env`. Check with `dir -Force`.
+- **`python` not found.** Try `py -3.11 -m venv .venv` instead. Check the version with
+  `python --version`; it must be 3.11 or newer.
+- **Two terminals.** Each terminal needs its own `cd`. The back end must be started from
+  inside `backend` (so that `app.main` is found), and activated in that terminal.
 
 **macOS / Linux**
 
@@ -94,7 +109,7 @@ cd frontend
 npm run dev
 ```
 
-Open http://localhost:5173. To check the back end alone, open http://localhost:8000/health.
+Open http://localhost:5173 (keep both terminals running; the page needs the back end). If port 8000 or 5173 is already in use, stop whatever uses it, or the page will not work. To check the back end alone, open http://localhost:8000/health.
 
 ### Try it without any API keys (demo mode)
 
@@ -102,12 +117,18 @@ Demo mode uses a scripted model and canned search results, so replies are **not 
 It is only for looking at the UI. It uses its own database file (`backend/memory.fake.db`).
 
 ```powershell
+cd backend
+.venv\Scripts\Activate.ps1
 $env:FAKE_LLM = "1"; uvicorn app.main:app --port 8000      # PowerShell
 ```
 
 ```bash
+cd backend && source .venv/bin/activate
 FAKE_LLM=1 uvicorn app.main:app --port 8000                # macOS / Linux
 ```
+
+Then start the front end as above. `/health` answers `{"status":"ok","mode":"fake"}` in demo
+mode. In PowerShell, run `Remove-Item Env:FAKE_LLM` (or open a new window) to leave demo mode.
 
 ## Example questions
 
