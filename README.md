@@ -1,4 +1,5 @@
 # Web Search Chat Agent
+<img width="1088" height="836" alt="screenshot" src="https://github.com/user-attachments/assets/f93338ca-c65c-498b-ab8d-744ec7cab60b" />
 
 A chat agent with exactly one tool, `web_search`, and a memory that remembers what you
 asked and when. The back end is Python (FastAPI) and streams answers over SSE. The model
