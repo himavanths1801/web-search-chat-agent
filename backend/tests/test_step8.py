@@ -363,3 +363,28 @@ def test_ddg_env_settings(monkeypatch):
     assert (c.DDG_BACKEND, c.DDG_TIMEOUT) == ("bing", 3.0)
     monkeypatch.undo()
     importlib.reload(config)
+
+
+# ===== alternate spelling retry and temperature units ==========================
+
+def test_prompt_tells_model_to_retry_with_alternate_spelling_and_use_celsius(tmp_path):
+    for phrase in ("retry once with an alternate spelling", "Bengaluru for Bangalore",
+                   "Celsius for places in India"):
+        assert phrase in SYSTEM_PROMPT
+    # the rule reaches the model on every round, and a retry with another spelling works
+    class EmptyThenFound(Provider):
+        async def search(self, query, recency, max_results):
+            return [] if query == "Bangalore weather" else await super().search(query, recency, max_results)
+
+    memory = Memory(tmp_path / "m.db")
+    llm = ScriptedLLM([
+        [ToolCalls([call("Bangalore weather")])],
+        [ToolCalls([call("Bengaluru weather")])],
+        [TextDelta("Bengaluru is mild.")],
+    ])
+    agent = Agent(llm, WebSearch(EmptyThenFound()), memory, now=lambda: NOW)
+    events = collect(agent.chat("weather in Bangalore"))
+    assert all("retry once with an alternate spelling" in c[0] for c in llm.calls)
+    assert [c[2] for c in llm.calls] == [True, True, False]
+    assert "no results found" in llm.calls[1][1][-1].results[0].text.lower()
+    assert events[-1].answer == "Bengaluru is mild."

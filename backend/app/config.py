@@ -16,10 +16,8 @@ GEMINI_THINKING_LEVEL = (os.getenv("GEMINI_THINKING_LEVEL") or "low").lower()
 
 # Optional fallback LLM. Used only when Gemini fails with a 429, a 5xx or a timeout.
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-# PLACEHOLDER DEFAULT: not verified against Groq's current model list (the docs were
-# unreachable when this was written). Check console.groq.com/docs/models for a
-# tool-calling model and set GROQ_MODEL if this ID is retired.
-GROQ_MODEL = os.getenv("GROQ_MODEL") or "llama-3.3-70b-versatile"
+# Verified to work with a real Groq key and listed by Groq as supporting tool use.
+GROQ_MODEL = os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b"
 
 # SQLite file holding the chat memory (gitignored). Defaults to backend/memory.db.
 # Demo mode for trying the UI without API keys: scripted model, canned search results.

@@ -159,7 +159,7 @@ def test_groq_settings_read_from_env(monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("GROQ_MODEL", raising=False)
     c = importlib.reload(config)
-    assert c.GROQ_API_KEY == "" and c.GROQ_MODEL == "llama-3.3-70b-versatile"
+    assert c.GROQ_API_KEY == "" and c.GROQ_MODEL == "openai/gpt-oss-120b"
     monkeypatch.setenv("GROQ_API_KEY", "k")
     monkeypatch.setenv("GROQ_MODEL", "other-model")
     c = importlib.reload(config)
